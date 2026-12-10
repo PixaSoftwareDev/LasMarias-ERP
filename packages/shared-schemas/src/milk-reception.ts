@@ -63,8 +63,30 @@ export const milkReceptionLineSchema = z.object({
   // $/litro en pesos congelado al recibir (con IVA si el tambo es "con IVA"). Base del
   // pago a ese tambo.
   pricePerLiter: z.number().nonnegative().optional(),
+  // true = el precio de este viaje se escribió a mano desde la cuenta del tambo: no lo pisa
+  // el precio del mes ni una edición de la recepción.
+  priceManual: z.boolean().optional(),
 });
 export type MilkReceptionLine = z.infer<typeof milkReceptionLineSchema>;
+
+// Precio de UN viaje de un tambo, escrito a mano. null = volver al precio del mes.
+export const setTripPriceInputSchema = z.object({
+  pricePerLiter: z
+    .number()
+    .nonnegative('El precio no puede ser negativo')
+    .max(100000, 'El precio por litro es demasiado alto')
+    .nullable(),
+});
+export type SetTripPriceInput = z.infer<typeof setTripPriceInputSchema>;
+
+export const setTripPriceResultSchema = z.object({
+  pricePerLiter: z.number(),
+  priceManual: z.boolean(),
+  // Leche de ese viaje que ya se elaboró (órdenes cerradas): queda con el costo anterior.
+  litrosYaElaborados: z.string(),
+  diferenciaYaElaborada: z.string(),
+});
+export type SetTripPriceResult = z.infer<typeof setTripPriceResultSchema>;
 
 export const milkReceptionSchema = z.object({
   id: uuidSchema,

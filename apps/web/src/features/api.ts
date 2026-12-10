@@ -78,6 +78,8 @@ import type {
   ProducerAccountDetail,
   ProducerPayment,
   RegisterProducerPaymentInput,
+  UpdateProducerPaymentInput,
+  SetTripPriceResult,
   AppSettings,
   BackupConfig,
   BackupRun,
@@ -151,6 +153,10 @@ export const producersApi = {
     api<ProducerAccountDetail>(`/api/producers/${id}/account${month ? `?month=${encodeURIComponent(month)}` : ''}`),
   registerPayment: (input: RegisterProducerPaymentInput) =>
     api<ProducerPayment>('/api/producers/payments', { method: 'POST', body: input }),
+  // Corregir o borrar un pago mal cargado.
+  updatePayment: (id: string, input: UpdateProducerPaymentInput) =>
+    api<ProducerPayment>(`/api/producers/payments/${id}`, { method: 'PATCH', body: input }),
+  deletePayment: (id: string) => api<{ deleted: true }>(`/api/producers/payments/${id}`, { method: 'DELETE' }),
 };
 
 // Proveedores de insumos + cuentas por pagar (módulo separado de los tambos).
@@ -428,6 +434,12 @@ export const milkPricesApi = {
   get: (month: string) => api<MilkMonthPrices>(`/api/milk-receptions/prices/${month}`),
   save: (month: string, input: SaveMilkMonthPricesInput) =>
     api<SaveMilkMonthPricesResult>(`/api/milk-receptions/prices/${month}`, { method: 'PUT', body: input }),
+  // Precio de UN viaje de un tambo, escrito a mano (null = volver al precio del mes).
+  setTripPrice: (receptionId: string, producerId: string, pricePerLiter: number | null) =>
+    api<SetTripPriceResult>(`/api/milk-receptions/${receptionId}/lines/${producerId}/price`, {
+      method: 'PATCH',
+      body: { pricePerLiter },
+    }),
 };
 
 export const fixedCostsApi = {

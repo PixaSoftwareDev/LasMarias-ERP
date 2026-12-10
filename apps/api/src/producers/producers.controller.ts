@@ -1,8 +1,10 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import {
   registerProducerPaymentInputSchema,
   type RegisterProducerPaymentInput,
+  updateProducerPaymentInputSchema,
+  type UpdateProducerPaymentInput,
 } from '@lasmarias/shared-schemas';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -75,6 +77,22 @@ export class ProducersController {
     @CurrentUser() user: JwtUserPayload,
   ) {
     return this.accounts.registerPayment(body, user.sub);
+  }
+
+  // Corregir o borrar un pago mal cargado (antes que las rutas con ':id').
+  @Patch('payments/:paymentId')
+  @Roles('admin', 'gerente')
+  updatePayment(
+    @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
+    @Body(new ZodValidationPipe(updateProducerPaymentInputSchema)) body: UpdateProducerPaymentInput,
+  ) {
+    return this.accounts.updatePayment(paymentId, body);
+  }
+
+  @Delete('payments/:paymentId')
+  @Roles('admin', 'gerente')
+  deletePayment(@Param('paymentId', new ParseUUIDPipe()) paymentId: string) {
+    return this.accounts.deletePayment(paymentId);
   }
 
   // El operario también puede dar de alta un tambo: lo necesita al cargar una recepción

@@ -246,3 +246,41 @@ describe('MilkReceptionsService.update — leche YA usada', () => {
     expect(getReception().quality).toEqual({ antibioticsDetected: true });
   });
 });
+
+describe('MilkReceptionsService.update — precio del viaje escrito a mano', () => {
+  it('editar la recepción NO pisa el precio a mano de ese tambo (y el lote lo usa)', async () => {
+    const milk = { id: 'milk-1', code: 'LM-LC-20261020-0001', status: 'activo', remainingQuantity: '1000', initialQuantity: '1000' };
+    const { service, savedBatches, getReception } = makeService({
+      reception: reception({
+        lines: [{ producerId: 'tambo-1', producerName: 'Don Pedro', liters: 1000, pricePerLiter: 121, priceManual: true }],
+      }),
+      batches: [milk],
+      movements: [],
+      producers: [TAMBO], // precio acordado 100: si se recalculara, quedaría en 100
+    });
+
+    await service.update('rec-1', EDIT_BASE as any);
+
+    expect(getReception().lines).toEqual([
+      expect.objectContaining({ producerId: 'tambo-1', liters: 800, pricePerLiter: 121, priceManual: true }),
+    ]);
+    expect(savedBatches[0]).toMatchObject({ unitCost: '121.0000' });
+  });
+
+  it('un tambo sin precio a mano sigue tomando el precio del mes/acordado', async () => {
+    const milk = { id: 'milk-1', code: 'LM-LC-20261020-0001', status: 'activo', remainingQuantity: '1000', initialQuantity: '1000' };
+    const { service, getReception } = makeService({
+      reception: reception({
+        lines: [{ producerId: 'tambo-1', producerName: 'Don Pedro', liters: 1000, pricePerLiter: 95 }],
+      }),
+      batches: [milk],
+      movements: [],
+      producers: [TAMBO],
+    });
+
+    await service.update('rec-1', EDIT_BASE as any);
+
+    expect(getReception().lines[0].pricePerLiter).toBe(100);
+    expect(getReception().lines[0].priceManual).toBeUndefined();
+  });
+});

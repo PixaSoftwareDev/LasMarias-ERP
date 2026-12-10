@@ -7,7 +7,7 @@ export interface ReceptionChargeInput {
   producerId: string; // tambo primario / de la recepción vieja
   liters: number; // litros totales de la recepción (para el fallback)
   batchUnitCost?: number | null; // $/litro del lote (fallback single-tambo)
-  lines?: { producerId: string; liters: number; pricePerLiter?: number }[];
+  lines?: { producerId: string; liters: number; pricePerLiter?: number; priceManual?: boolean }[];
 }
 
 export interface ReceptionCharge {
@@ -15,13 +15,20 @@ export interface ReceptionCharge {
   liters: number;
   price: number; // $/litro
   amount: number; // liters × price
+  priceManual?: boolean; // precio del viaje escrito a mano
 }
 
 export function receptionCharges(r: ReceptionChargeInput): ReceptionCharge[] {
   if (r.lines && r.lines.length > 0) {
     return r.lines.map((l) => {
       const price = l.pricePerLiter ?? 0;
-      return { producerId: l.producerId, liters: l.liters, price, amount: l.liters * price };
+      return {
+        producerId: l.producerId,
+        liters: l.liters,
+        price,
+        amount: l.liters * price,
+        ...(l.priceManual ? { priceManual: true } : {}),
+      };
     });
   }
   const price = r.batchUnitCost != null ? r.batchUnitCost : 0;
