@@ -47,6 +47,10 @@ export const recipeByproductSchema = z.object({
   destination: byproductDestinationSchema,
   destinationProductId: uuidSchema.optional(),
   referenceValuePerUnit: z.number().nonnegative().optional(),
+  // Solo destino 'elaboracion' (ricota del suero): en vez de un monto fijo, el suero vale
+  // este % del costo de la leche de la orden. Valor por kg = % × leche por litro ÷ rendimiento.
+  // Si está cargado, manda sobre referenceValuePerUnit.
+  referencePctOfMilk: z.number().positive().max(100).optional(),
 })
   // Destino "otro producto" sin producto elegido = subproducto que no va a ningún lado: al
   // cerrar la orden no generaría lote y su valor de recupero no descontaría nada.
@@ -57,7 +61,16 @@ export const recipeByproductSchema = z.object({
   .refine((b) => b.destination !== 'elaboracion' || !!b.destinationProductId, {
     message: 'Elegí qué producto se elabora con este subproducto',
     path: ['destinationProductId'],
-  });
+  })
+  .refine(
+    (b) =>
+      b.referencePctOfMilk == null ||
+      (b.destination === 'elaboracion' && b.basis === 'per_liter_milk' && b.expectedYield > 0),
+    {
+      message: 'El % de la leche solo va en lo que se elabora en otra orden, con rendimiento por litro de leche',
+      path: ['referencePctOfMilk'],
+    },
+  );
 export type RecipeByproduct = z.infer<typeof recipeByproductSchema>;
 
 export const recipeVersionSchema = z.object({

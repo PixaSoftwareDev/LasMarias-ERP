@@ -42,6 +42,8 @@ import { UsersService } from '../users/users.service';
 import { ExchangeRatesService } from '../exchange-rates/exchange-rates.service';
 import { bultosForQuantity } from '../inventory/bultos-allocation';
 import { resolveInputCost } from './input-cost';
+import { costoElaborar } from './costo-elaborar';
+import { costoLechePorLitro, valorSueroPorKg } from './suero-leche';
 import { fijosHeredados } from './fijos-heredados';
 import { lockBatches, lockBatchesOfProduct, lockDuplicateSignature, lockRow } from '../common/locks';
 
@@ -52,10 +54,37 @@ function wheyByproducts(version: { byproducts?: RecipeByproduct[] } | null | und
 function wheyProductIds(version: { byproducts?: RecipeByproduct[] } | null | undefined): Set<string> {
   return new Set(wheyByproducts(version).map((b) => b.destinationProductId!));
 }
+type WheyVersion = { byproducts?: RecipeByproduct[] } | null | undefined;
 // Recupero ($/kg) de la ricota en la receta de la masa. null = sin subproducto o sin valor (> 0).
-function wheyRecupero(version: { byproducts?: RecipeByproduct[] } | null | undefined, productId: string): string | null {
-  const v = wheyByproducts(version).find((b) => b.destinationProductId === productId)?.referenceValuePerUnit;
+// Si la receta lo valúa como % de la leche, hace falta el costo de la leche por litro de ESA
+// masa (ver suero-leche.ts); si no, es el monto fijo de la receta.
+function wheyRecupero(version: WheyVersion, productId: string, lechePorLitro?: string | null): string | null {
+  const bp = wheyByproducts(version).find((b) => b.destinationProductId === productId);
+  if (!bp) return null;
+  if (bp.referencePctOfMilk != null) return valorSueroPorKg(bp.referencePctOfMilk, lechePorLitro, bp.expectedYield);
+  const v = bp.referenceValuePerUnit;
   return v != null && new Big(v).gt(0) ? new Big(v).toString() : null;
+}
+// ¿Algún suero de esta receta se valúa como % de la leche?
+function wheyUsaPct(version: WheyVersion): boolean {
+  return wheyByproducts(version).some((b) => b.referencePctOfMilk != null);
+}
+// Cómo valúa la receta el suero de esa ricota, para comparar dos versiones. null = sin valor.
+function wheyRegla(version: WheyVersion, productId: string): string | null {
+  const bp = wheyByproducts(version).find((b) => b.destinationProductId === productId);
+  if (!bp) return null;
+  if (bp.referencePctOfMilk != null) return `pct:${bp.referencePctOfMilk}:${bp.expectedYield}`;
+  const v = bp.referenceValuePerUnit;
+  return v != null && new Big(v).gt(0) ? `fijo:${new Big(v).toString()}` : null;
+}
+// $/kg de cada suero valuado como % de la leche, por nombre de subproducto: es lo que la
+// calculadora usa en lugar del monto fijo. Sin sueros con % → undefined (nada que reemplazar).
+function wheyOverrides(version: WheyVersion, lechePorLitro: string | null): Record<string, string | null> | undefined {
+  const bps = wheyByproducts(version).filter((b) => b.referencePctOfMilk != null);
+  if (bps.length === 0) return undefined;
+  return Object.fromEntries(
+    bps.map((b) => [b.name, valorSueroPorKg(b.referencePctOfMilk!, lechePorLitro, b.expectedYield)]),
+  );
 }
 // $ para un aviso (solo texto: el cálculo ya se hizo con decimal exacto).
 function pesos(v: string | null): string {
@@ -901,6 +930,25 @@ export class ProductionService {
       const ricotaProductIds = wheyProductIds(version);
       const wheyOutputs = await this.wheyOutputsFor(manager, order.id, version);
       for (const w of wheyOutputs) byproductActuals[w.productName] = w.kg;
+      // Suero valuado como % de la leche: el costo de la leche por litro de ESTA masa. Si ya
+      // hay ricota costeada con su suero, se usa el que quedó fijado en ese momento (así lo
+      // que se le resta a la masa es exactamente lo que se le cargó a la ricota).
+      let recuperoOverride: Record<string, string | null> | undefined;
+      if (wheyUsaPct(version)) {
+        const ricotaYaCosteada = wheyOutputs.some((w) => new Big(w.kg).gt(0));
+        const calculado = costoLechePorLitro(primaryInputs, String(order.totalMilkLiters));
+        const lechePorLitro =
+          ricotaYaCosteada && order.wheyMilkCostPerLiter != null
+            ? String(order.wheyMilkCostPerLiter)
+            : calculado != null && new Big(calculado).gt(0)
+              ? calculado
+              : null; // leche sin costo: no se fija nada
+        order.wheyMilkCostPerLiter = lechePorLitro;
+        recuperoOverride = wheyOverrides(version, lechePorLitro);
+      } else if (order.wheyMilkCostPerLiter != null) {
+        // La receta ya no valúa el suero como % de la leche: lo fijado antes no aplica.
+        order.wheyMilkCostPerLiter = null;
+      }
 
       // RICOTA hecha con el suero de una masa: lo que se le descuenta a la masa entra acá como
       // costo (línea "Suero de OP-…": kg de ricota × recupero de la receta de la masa).
@@ -928,6 +976,7 @@ export class ProductionService {
         version,
         byproductActuals,
         expectedYield,
+        recuperoOverride,
       });
 
       // --- 3b. Lotes de subproducto que "guardar lo de hoy" YA creó para esta orden: el
@@ -1514,7 +1563,7 @@ export class ProductionService {
     if (!bloqueo) {
       for (const [productId, kg] of await this.wheyKgByProduct(manager, order.id, order.recipeVersion)) {
         if (kg.eq(0)) continue;
-        if (wheyRecupero(order.recipeVersion, productId) !== wheyRecupero(version, productId)) {
+        if (wheyRegla(order.recipeVersion, productId) !== wheyRegla(version, productId)) {
           bloqueo =
             'No se puede recalcular: la receta corregida cambia el valor de la ricota del suero, y la ricota ya se costeó con el valor anterior.';
           break;
@@ -1583,6 +1632,16 @@ export class ProductionService {
     // La ricota del suero: kg de las ricotas cerradas con este suero (igual que al cerrar).
     const byproductActuals = this.byproductActuals(order, order.actualOutputs);
     for (const w of await this.wheyOutputsFor(manager, order.id, version)) byproductActuals[w.productName] = w.kg;
+    // Suero como % de la leche: el costo por litro fijado en la orden; si no hay, el de los
+    // lotes con que cerró (es el mismo que usaría una ricota que se cierre después).
+    const recuperoOverride = wheyUsaPct(version)
+      ? wheyOverrides(
+          version,
+          order.wheyMilkCostPerLiter != null
+            ? String(order.wheyMilkCostPerLiter)
+            : costoLechePorLitro(primaryInputsFromBreakdown(detalleInputs), String(order.totalMilkLiters)),
+        )
+      : undefined;
     const cost = {
       ...computeOrderCost({
         totalLiters,
@@ -1593,6 +1652,7 @@ export class ProductionService {
         version,
         byproductActuals,
         expectedYield,
+        recuperoOverride,
       }),
       expectedYield,
     };
@@ -1806,7 +1866,7 @@ export class ProductionService {
     const product = await manager.getRepository(ProductEntity).findOne({ where: { id: masa.recipe.productId } });
     if (product?.category !== 'intermedio')
       throw new BadRequestException(`${masa.code} no es una orden de masa: elegí la masa de cuyo suero salió la ricota.`);
-    if (wheyRecupero(masa.recipeVersion, ricotaProductId) == null)
+    if (wheyRegla(masa.recipeVersion, ricotaProductId) == null)
       return [`La receta de la masa ${masa.code} no tiene valor para esta ricota: no se le va a descontar nada.`];
     return [];
   }
@@ -1828,7 +1888,8 @@ export class ProductionService {
         'La masa de cuyo suero salió esta ricota ya no existe o está cancelada. Editá la ricota y elegí otra masa o "Suero sin masa".',
       );
     const kg = new Big(kgRicota);
-    const recupero = wheyRecupero(masa.recipeVersion, ricotaProductId);
+    const lechePorLitro = wheyUsaPct(masa.recipeVersion) ? await this.wheyMilkCost(manager, masa) : null;
+    const recupero = wheyRecupero(masa.recipeVersion, ricotaProductId, lechePorLitro);
     const masaCerrada = masa.status === 'closed';
     const base = {
       orderId: masa.id,
@@ -1841,7 +1902,14 @@ export class ProductionService {
       return {
         line: null,
         masaCerrada,
-        suero: { ...base, aplicado: false, motivo: `La receta de la masa ${masa.code} no tiene valor para esta ricota` },
+        suero: {
+          ...base,
+          aplicado: false,
+          motivo:
+            wheyRegla(masa.recipeVersion, ricotaProductId) == null
+              ? `La receta de la masa ${masa.code} no tiene valor para esta ricota`
+              : `La masa ${masa.code} no tiene costo de leche: no se le descontó nada`,
+        },
       };
     if (masaCerrada && (await this.masaUsadaEnOtraElaboracion(manager, masa))) {
       const motivo = `La masa ${masa.code} ya pasó a mozzarella: el valor de la ricota no se le descontó`;
@@ -1852,6 +1920,54 @@ export class ProductionService {
       masaCerrada,
       suero: { ...base, aplicado: true },
     };
+  }
+
+  // Costo de la leche por litro de una masa, para valuar su suero como % de la leche. Se
+  // calcula UNA vez y queda fijado en la masa: cerrada → con los lotes y precios con que
+  // cerró; abierta → con los lotes que tiene reservados, al costo de hoy (misma regla que el
+  // cierre). La masa tiene que venir bloqueada. null = masa sin litros o con la leche sin costo.
+  // Lo fijado solo vale mientras haya ricota costeada con ese número (una ricota cerrada con
+  // el suero aplicado, o el descuento ya tomado por la masa): si no queda ninguna, se vuelve
+  // a calcular con la leche de ahora. Sin costo de leche no se fija nada.
+  private async wheyMilkCost(manager: import('typeorm').EntityManager, masa: ProductionOrderEntity): Promise<string | null> {
+    if (masa.wheyMilkCostPerLiter != null) {
+      const ricotaIds = wheyProductIds(masa.recipeVersion);
+      const kgs = await this.wheyKgByProduct(manager, masa.id, masa.recipeVersion);
+      const enUso =
+        [...kgs.values()].some((kg) => kg.gt(0)) ||
+        masa.actualOutputs.some((o) => !o.isPrincipal && !o.isFormat && ricotaIds.has(o.productId) && new Big(o.quantity).gt(0));
+      if (enUso) return String(masa.wheyMilkCostPerLiter);
+    }
+    let inputs: PrimaryInput[];
+    const detalle = masa.status === 'closed' ? masa.costBreakdown?.real.detalleInputs : undefined;
+    if (detalle) {
+      inputs = primaryInputsFromBreakdown(detalle);
+    } else {
+      inputs = [];
+      for (const mi of masa.milkInputs) {
+        const batch = await manager.getRepository(BatchEntity).findOneByOrFail({ id: mi.batchId });
+        const product = batch.productId
+          ? await manager.getRepository(ProductEntity).findOne({ where: { id: batch.productId } })
+          : null;
+        const { unitCost } = await resolveInputCost(
+          {
+            batches: manager.getRepository(BatchEntity),
+            toArs: (amount, currency, date) => this.exchangeRates.toArs(amount, currency, date),
+          },
+          batch,
+          product,
+          masa.startedAt,
+        );
+        inputs.push({ name: batch.code, quantity: String(mi.liters), unitCost });
+      }
+    }
+    const calculado = costoLechePorLitro(inputs, String(masa.totalMilkLiters));
+    const lechePorLitro = calculado != null && new Big(calculado).gt(0) ? calculado : null;
+    if (lechePorLitro !== (masa.wheyMilkCostPerLiter == null ? null : String(masa.wheyMilkCostPerLiter))) {
+      masa.wheyMilkCostPerLiter = lechePorLitro;
+      await manager.getRepository(ProductionOrderEntity).update({ id: masa.id }, { wheyMilkCostPerLiter: lechePorLitro });
+    }
+    return lechePorLitro;
   }
 
   // Pone al día una masa CERRADA con las ricotas de su suero: si los kg de ricota cambiaron,
@@ -1941,6 +2057,9 @@ export class ProductionService {
       totalCost: e.totalCost ? Number(e.totalCost) : undefined,
       unitCost: e.unitCost ? Number(e.unitCost) : undefined,
       costBreakdown: e.costBreakdown ?? undefined,
+      // Ricota del suero: lo que costó hacerla, aparte del suero que se le descontó a la masa.
+      costoElaborar:
+        costoElaborar(e.costBreakdown?.real?.costoNeto, e.costBreakdown?.suero, e.totalPrincipalKg) ?? undefined,
       wheyFromOrderId: e.wheyFromOrderId ?? undefined,
       wheyFromOrderCode: e.wheyFromOrder?.code ?? undefined,
       notes: e.notes ?? undefined,

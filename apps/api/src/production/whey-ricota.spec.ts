@@ -328,6 +328,10 @@ function makeWorld(
     }),
     find: jest.fn().mockResolvedValue([]),
     findOneByOrFail: jest.fn(({ id }: any) => Promise.resolve(byId.get(id))),
+    update: jest.fn(({ id }: any, patch: any) => {
+      Object.assign(byId.get(id), patch);
+      return Promise.resolve({});
+    }),
   };
   const batchRepo = {
     findOneByOrFail: jest.fn().mockResolvedValue(milkBatch),
@@ -410,7 +414,7 @@ function makeWorld(
     dataSource as any,
     { toArs: jest.fn() } as any,
   );
-  return { service, byId, createdBatches, batchUpdates, locks, manager };
+  return { service, byId, createdBatches, batchUpdates, locks, manager, milkBatch };
 }
 
 const cerrarMasa = (service: ProductionService, ricotaKgAMano = 0) =>
@@ -654,5 +658,206 @@ describe('ricota del suero — servicio', () => {
     expect(world.batchUpdates).toHaveLength(0);
     expect(ric.costBreakdown!.suero!.aplicado).toBe(false);
     expect(world.byId.get('masa-1').unitCost).toBe('4636.3636');
+  });
+});
+
+// ============================================================================================
+// 3. Suero valuado como % DEL COSTO DE LA LECHE (dic 2026). La receta de la masa dice "3%":
+//      valor por kg de ricota = 3% × costo de la leche por litro ÷ rendimiento (kg/L)
+//    Datos base (a mano): leche $500/L, rendimiento 0,03 kg/L →
+//      3% × 500 = 15 ; 15 ÷ 0,03 = $500 por kg de ricota.
+//      Ricota 30 kg → suero 30 × 500 = $15.000 (= 3% de los $500.000 de leche).
+//      Masa: 510.000 − 15.000 = 495.000 / 110 = $4.500/kg.
+//      Ricota: 6.000 + 15.000 = 21.000 / 30 = $700/kg.
+//      Conservación: 495.000 + 21.000 = 516.000 = 510.000 + 6.000.
+// ============================================================================================
+
+function makeMasaPct(pct = 3): any {
+  const masa = makeMasa(1150);
+  masa.recipeVersion.byproducts[0] = { ...masa.recipeVersion.byproducts[0], referenceValuePerUnit: undefined, referencePctOfMilk: pct };
+  masa.wheyMilkCostPerLiter = null;
+  return masa;
+}
+
+describe('suero como % de la leche — calculadora', () => {
+  const bp = { ...ricotaBp(null), referenceValuePerUnit: undefined, referencePctOfMilk: 3 } as any;
+  const masa = (override: Record<string, string | null> | undefined, expectedYield: number | null = null) =>
+    computeOrderCost({
+      totalLiters: 1000,
+      kgProductoTotal: '110',
+      bultos: 0,
+      primaryInputs: [{ name: 'LECHE', quantity: '1000', unitCost: '500' }],
+      ingredients: [{ name: 'FIJO MASA', quantity: '1', unitCost: '10000', basis: 'fixed_per_order' }],
+      version: { ...versionBase, byproducts: [bp] },
+      byproductActuals: { RICOTA: '30' },
+      expectedYield,
+      recuperoOverride: override,
+    });
+
+  it('30 kg × $500 = $15.000 de descuento → masa 495.000 / 110 = $4.500/kg', () => {
+    const m = masa({ RICOTA: '500.0000' }).real;
+    expect(m.valorSubproductos).toBe('15000.00');
+    expect(m.costoNeto).toBe('495000.00');
+    expect(m.costoPorKg).toBe('4500.0000');
+  });
+
+  it('estándar: ricota esperada 1.000 L × 0,03 = 30 kg × $500 = $15.000 = 3% de la leche', () => {
+    // rendimiento esperado de la masa 0,11 kg/L → 110 kg; mismo descuento → mismo costo.
+    const e = masa({ RICOTA: '500.0000' }, 0.11).estandar!;
+    expect(e.valorSubproductos).toBe('15000.00');
+    expect(e.costoPorKg).toBe('4500.0000');
+  });
+
+  it('sin costo de leche (valor null) no descuenta nada: 510.000 / 110 = $4.636,3636', () => {
+    expect(masa({ RICOTA: null }).real.valorSubproductos).toBe('0.00');
+    expect(masa({ RICOTA: null }).real.costoPorKg).toBe('4636.3636');
+  });
+
+  it('una receta con monto fijo no cambia si no hay reemplazo', () => {
+    expect(masaCost('30').costoPorKg).toBe('4322.7273');
+  });
+});
+
+describe('suero como % de la leche — servicio', () => {
+  it('ricota cerrada ANTES que la masa: $500/kg, ricota $700/kg; la masa cierra en $4.500/kg y la plata se conserva', async () => {
+    const { service, byId } = makeWorld([makeMasaPct(), makeRicota('ric-1', 'OP-20261124-0002')]);
+
+    const ric = await cerrarRicota(service, 'ric-1', 30);
+    expect(ric.costBreakdown!.suero).toMatchObject({ kg: '30', unitValue: '500.0000', valor: '15000.00', aplicado: true });
+    expect(ric.costBreakdown!.real.costoNeto).toBe('21000.00');
+    expect(ric.costBreakdown!.real.costoPorKg).toBe('700.0000');
+    // El costo de la leche por litro queda fijado en la masa.
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBe('500.0000');
+
+    const masa = await cerrarMasa(service);
+    expect(masa.costBreakdown!.real.valorSubproductos).toBe('15000.00');
+    expect(masa.costBreakdown!.real.costoNeto).toBe('495000.00');
+    expect(masa.costBreakdown!.real.costoPorKg).toBe('4500.0000');
+    // 495.000 + 21.000 = 516.000
+    expect(Number(masa.costBreakdown!.real.costoNeto) + Number(ric.costBreakdown!.real.costoNeto)).toBe(516000);
+  });
+
+  it('masa cerrada ANTES que la ricota: pasa de $4.636,3636 a $4.500 y la ricota queda en $700/kg', async () => {
+    const { service, byId } = makeWorld([makeMasaPct(), makeRicota('ric-1', 'OP-20261124-0002')]);
+
+    const masa = await cerrarMasa(service);
+    expect(masa.costBreakdown!.real.costoPorKg).toBe('4636.3636');
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBe('500.0000');
+
+    const ric = await cerrarRicota(service, 'ric-1', 30);
+    expect(ric.costBreakdown!.suero).toMatchObject({ unitValue: '500.0000', valor: '15000.00', aplicado: true });
+    expect(ric.costBreakdown!.real.costoPorKg).toBe('700.0000');
+    expect(byId.get('masa-1').costBreakdown.real.costoPorKg).toBe('4500.0000');
+  });
+
+  it('la leche cambia de precio entre el cierre de la ricota y el de la masa: la masa descuenta lo MISMO que se cargó a la ricota', async () => {
+    const { service, milkBatch } = makeWorld([makeMasaPct(), makeRicota('ric-1', 'OP-20261124-0002')]);
+
+    const ric = await cerrarRicota(service, 'ric-1', 30); // leche a $500 → suero $15.000
+    milkBatch.unitCost = '600';
+    const masa = await cerrarMasa(service);
+    // leche 1.000 × 600 = 600.000 + 10.000 = 610.000 ; descuento sigue en 15.000 (no 18.000)
+    expect(masa.costBreakdown!.real.valorSubproductos).toBe(ric.costBreakdown!.suero!.valor);
+    // 610.000 − 15.000 = 595.000 / 110 = 5.409,0909
+    expect(masa.costBreakdown!.real.costoPorKg).toBe('5409.0909');
+  });
+
+  it('sin ricota todavía, la masa toma el costo de leche del momento en que cierra: leche a $600 → queda fijado $600', async () => {
+    const { service, byId, milkBatch } = makeWorld([makeMasaPct()]);
+    milkBatch.unitCost = '600';
+    await cerrarMasa(service);
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBe('600.0000');
+  });
+
+  it('dos ricotas (30 + 20 kg) de la misma masa: mismo valor por kg; la masa descuenta 50 × 500 = $25.000 → $4.409,0909', async () => {
+    const { service } = makeWorld([
+      makeMasaPct(),
+      makeRicota('ric-1', 'OP-20261124-0002'),
+      makeRicota('ric-2', 'OP-20261124-0003'),
+    ]);
+    const r1 = await cerrarRicota(service, 'ric-1', 30);
+    const r2 = await cerrarRicota(service, 'ric-2', 20);
+    expect(r1.costBreakdown!.suero!.unitValue).toBe('500.0000');
+    expect(r2.costBreakdown!.suero!.unitValue).toBe('500.0000');
+    expect(r2.costBreakdown!.suero!.valor).toBe('10000.00');
+    const masa = await cerrarMasa(service);
+    // 510.000 − 25.000 = 485.000 / 110 = 4.409,0909
+    expect(masa.costBreakdown!.real.valorSubproductos).toBe('25000.00');
+    expect(masa.costBreakdown!.real.costoPorKg).toBe('4409.0909');
+  });
+
+  it('otro porcentaje: 2% × 500 ÷ 0,03 = $333,3333 por kg; 30 kg → $10.000', async () => {
+    const { service } = makeWorld([makeMasaPct(2), makeRicota('ric-1', 'OP-20261124-0002')]);
+    const ric = await cerrarRicota(service, 'ric-1', 30);
+    expect(ric.costBreakdown!.suero).toMatchObject({ unitValue: '333.3333', valor: '10000.00' });
+  });
+
+  it('leche a $0: no se descuenta nada, la ricota queda con sus insumos ($200/kg) y avisa por qué', async () => {
+    const { service, milkBatch } = makeWorld([makeMasaPct(), makeRicota('ric-1', 'OP-20261124-0002')]);
+    milkBatch.unitCost = '0';
+    const ric = await cerrarRicota(service, 'ric-1', 30);
+    expect(ric.costBreakdown!.suero).toMatchObject({ aplicado: false, valor: '0.00' });
+    expect(ric.costBreakdown!.suero!.motivo).toMatch(/no tiene costo de leche/);
+    expect(ric.costBreakdown!.real.costoPorKg).toBe('200.0000');
+  });
+
+  it('lo fijado no queda viejo: si la ricota que lo fijó se borra, la siguiente toma la leche de ahora ($650 → 3% × 650 ÷ 0,03 = $650/kg)', async () => {
+    const { service, byId, milkBatch } = makeWorld([
+      makeMasaPct(),
+      makeRicota('ric-1', 'OP-20261124-0002'),
+      makeRicota('ric-2', 'OP-20261124-0003'),
+    ]);
+    await cerrarRicota(service, 'ric-1', 30); // fija $500
+    byId.delete('ric-1'); // se borró la ricota: ya no hay nada costeado con $500
+    milkBatch.unitCost = '650';
+    const r2 = await cerrarRicota(service, 'ric-2', 30);
+    expect(r2.costBreakdown!.suero).toMatchObject({ unitValue: '650.0000', valor: '19500.00', aplicado: true });
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBe('650.0000');
+    // y la masa descuenta eso mismo: 1.000 × 650 + 10.000 − 19.500 = 640.500 / 110 = 5.822,7273
+    const masa = await cerrarMasa(service);
+    expect(masa.costBreakdown!.real.valorSubproductos).toBe('19500.00');
+    expect(masa.costBreakdown!.real.costoPorKg).toBe('5822.7273');
+  });
+
+  it('mientras haya una ricota costeada, la segunda usa el MISMO valor aunque la leche haya cambiado', async () => {
+    const { service, milkBatch } = makeWorld([
+      makeMasaPct(),
+      makeRicota('ric-1', 'OP-20261124-0002'),
+      makeRicota('ric-2', 'OP-20261124-0003'),
+    ]);
+    await cerrarRicota(service, 'ric-1', 30);
+    milkBatch.unitCost = '650';
+    const r2 = await cerrarRicota(service, 'ric-2', 20);
+    expect(r2.costBreakdown!.suero!.unitValue).toBe('500.0000');
+  });
+
+  it('leche sin precio al cerrar la primera ricota: no se fija nada, y cuando se carga el precio la siguiente sí recibe el suero', async () => {
+    const { service, byId, milkBatch } = makeWorld([
+      makeMasaPct(),
+      makeRicota('ric-1', 'OP-20261124-0002'),
+      makeRicota('ric-2', 'OP-20261124-0003'),
+    ]);
+    milkBatch.unitCost = '0';
+    const r1 = await cerrarRicota(service, 'ric-1', 30);
+    expect(r1.costBreakdown!.suero!.aplicado).toBe(false);
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBeNull();
+    milkBatch.unitCost = '500';
+    const r2 = await cerrarRicota(service, 'ric-2', 30);
+    expect(r2.costBreakdown!.suero).toMatchObject({ unitValue: '500.0000', valor: '15000.00', aplicado: true });
+  });
+
+  it('masa que cierra con la leche sin precio: no fija nada y no descuenta', async () => {
+    const { service, byId, milkBatch } = makeWorld([makeMasaPct()]);
+    milkBatch.unitCost = '0';
+    const masa = await cerrarMasa(service);
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBeNull();
+    expect(masa.costBreakdown!.real.valorSubproductos).toBe('0.00');
+  });
+
+  it('una masa con receta de monto fijo sigue igual y no fija costo de leche', async () => {
+    const { service, byId } = makeWorld([makeMasa(), makeRicota('ric-1', 'OP-20261124-0002')]);
+    const ric = await cerrarRicota(service, 'ric-1', 30);
+    expect(ric.costBreakdown!.suero).toMatchObject({ unitValue: '1150', valor: '34500.00' });
+    expect(byId.get('masa-1').wheyMilkCostPerLiter).toBeUndefined();
   });
 });

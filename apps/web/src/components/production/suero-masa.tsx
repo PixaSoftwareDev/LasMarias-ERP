@@ -113,7 +113,15 @@ export function SueroDescuentoPrevio({ order, kg }: { order: ProductionOrder; kg
   const bps = useRicotaDelSuero(masa.data?.recipeId, masa.data?.recipeVersionId);
   if (!order.wheyFromOrderId || !masa.data) return null;
   const principal = order.expectedOutputs.find((o) => o.isPrincipal);
-  const recupero = bps.find((b) => b.destinationProductId === principal?.productId)?.referenceValuePerUnit ?? 0;
+  const bp = bps.find((b) => b.destinationProductId === principal?.productId);
+  // Receta que valúa el suero como % de la leche: el importe sale del costo de la leche de esa masa.
+  if (bp?.referencePctOfMilk != null)
+    return (
+      <Aviso tono="info">
+        Se descuenta el {bp.referencePctOfMilk}% del costo de la leche a la masa {masa.data.code}
+      </Aviso>
+    );
+  const recupero = bp?.referenceValuePerUnit ?? 0;
   if (!(recupero > 0))
     return (
       <Aviso tono="warning">
