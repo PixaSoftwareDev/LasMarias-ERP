@@ -109,7 +109,7 @@ export default function ProductionPage() {
             { key: 'started', header: 'Inicio', render: (o) => formatDateTime(o.startedAt), sortValue: (o) => new Date(o.startedAt).getTime() },
             { key: 'milk', header: 'Litros', render: (o) => o.totalMilkLiters.toLocaleString('es-AR'), align: 'right', sortValue: (o) => Number(o.totalMilkLiters) },
             { key: 'output', header: 'Producido', render: (o) => o.totalPrincipalKg ? `${o.totalPrincipalKg.toFixed(1)} kg` : '—', align: 'right', sortValue: (o) => Number(o.totalPrincipalKg ?? 0) },
-            { key: 'cost', header: 'Costo/kg', render: (o) => o.costoElaborar?.porKg ? formatMoney(Number(o.costoElaborar.porKg)) : o.unitCost ? formatMoney(o.unitCost) : '—', align: 'right' },
+            { key: 'cost', header: 'Costo/kg', render: (o) => o.unitCost ? formatMoney(o.unitCost) : '—', align: 'right' },
             { key: 'status', header: 'Estado', render: (o) => { const s = statusBadge(o.status); return <StatusBadge status={s.variant}>{s.label}</StatusBadge>; } },
             {
               key: 'action',

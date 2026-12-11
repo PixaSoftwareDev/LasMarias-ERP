@@ -205,7 +205,6 @@ function CostPerKgTable({ from, to }: { from: string; to: string }) {
       <h2 className="text-xl font-semibold">Costo por kg de cada producto</h2>
       <p className="text-sm text-foreground-muted">
         Promedio de los lotes cerrados en el período (leche, insumos y costos fijos, menos subproductos). Sirve para fijar precios.
-        La ricota va sin el suero, que ya se le descontó a la masa.
         Los lotes cerrados antes de cargar los costos fijos no los incluyen: para precios, mirá un período reciente.
       </p>
       <DataTable
@@ -220,7 +219,7 @@ function CostPerKgTable({ from, to }: { from: string; to: string }) {
           { key: 'costPerKg', header: 'Costo por kg', align: 'right', render: (r: CostPerKgRow) => (
             <span>
               <strong>{money(r.costPerKg)}</strong>
-              {r.wheyPerKg > 0 && <span className="block text-xs text-foreground-muted">+ {money(r.wheyPerKg)} de suero</span>}
+              {r.wheyPerKg > 0 && <span className="block text-xs text-foreground-muted">Sin el suero: {money(r.costPerKgWithoutWhey)}</span>}
             </span>
           ), sortValue: (r: CostPerKgRow) => r.costPerKg },
         ]}

@@ -145,9 +145,8 @@ export class ReportsService {
 
   // Costo por kg de cada producto: Σ costo ÷ Σ kg de las órdenes cerradas en el rango
   // (closedAt). Promedio ponderado por kg, a centavos. Órdenes con 0 kg no entran (no dividen).
-  // La ricota hecha con el suero de una masa va SIN ese suero (cost_breakdown.suero.valor): ya
-  // se le descontó a la masa, y lo que sirve para fijar el precio es lo que cuesta elaborarla.
-  // El suero se informa aparte (wheyPerKg).
+  // costPerKg es el costo completo. Para la ricota hecha con el suero de una masa se informa
+  // además el costo SIN ese suero (cost_breakdown.suero.valor): lo que cuesta elaborarla.
   async costPerKg(from: Date, to: Date): Promise<CostPerKgRow[]> {
     const rows: {
       productId: string;
@@ -156,11 +155,13 @@ export class ReportsService {
       kg: string;
       totalCost: string;
       costPerKg: string;
+      costPerKgWithoutWhey: string;
       wheyPerKg: string;
     }[] = await this.productionRepo.query(
       `SELECT p.id AS "productId", p.name AS "productName", COUNT(*) AS lots,
               SUM(o.total_principal_kg) AS kg, ROUND(SUM(o.total_cost), 2) AS "totalCost",
-              ROUND(SUM(o.total_cost - w.suero) / SUM(o.total_principal_kg), 2) AS "costPerKg",
+              ROUND(SUM(o.total_cost) / SUM(o.total_principal_kg), 2) AS "costPerKg",
+              ROUND(SUM(o.total_cost - w.suero) / SUM(o.total_principal_kg), 2) AS "costPerKgWithoutWhey",
               ROUND(SUM(w.suero) / SUM(o.total_principal_kg), 2) AS "wheyPerKg"
          FROM production_orders o
          JOIN recipes r ON r.id = o.recipe_id
@@ -182,6 +183,7 @@ export class ReportsService {
       kg: Number(r.kg),
       totalCost: Number(r.totalCost),
       costPerKg: Number(r.costPerKg),
+      costPerKgWithoutWhey: Number(r.costPerKgWithoutWhey),
       wheyPerKg: Number(r.wheyPerKg),
     }));
   }

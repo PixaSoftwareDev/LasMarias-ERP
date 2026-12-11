@@ -107,21 +107,15 @@ export function ProductionCostPanel({ breakdown, fijosMasa, costoElaborar, class
         {/* Costo por kg destacado — el número que más importa. */}
         <div className="rounded-lg border border-border-subtle bg-surface-subtle/40 p-5 text-center">
           <p className="text-sm font-medium text-foreground-muted">
-            {costoElaborar ? 'Costo de elaborar por kg' : 'Costo por kg'}
+            Costo por kg
           </p>
-          {costoElaborar ? (
-            costoElaborar.porKg === null ? (
-              <p className="mt-1 text-2xl font-semibold text-foreground-muted">Sin datos</p>
-            ) : (
-              <>
-                <p className="mt-1 font-display text-4xl font-bold text-foreground">{pesos(costoElaborar.porKg)}</p>
-                <p className="mt-1 text-sm text-foreground-muted">Con el suero: {pesos(real.costoPorKg)} por kg</p>
-              </>
-            )
-          ) : costPerKgMissing ? (
+          {costPerKgMissing ? (
             <p className="mt-1 text-2xl font-semibold text-foreground-muted">Sin datos</p>
           ) : (
             <p className="mt-1 font-display text-4xl font-bold text-foreground">{pesos(real.costoPorKg)}</p>
+          )}
+          {costoElaborar && costoElaborar.porKg !== null && (
+            <p className="mt-1 text-sm text-foreground-muted">Sin el suero: {pesos(costoElaborar.porKg)} por kg</p>
           )}
           {real.rendimiento && (
             <p className="mt-1 text-sm text-foreground-muted">
@@ -257,7 +251,7 @@ export function ProductionCostPanel({ breakdown, fijosMasa, costoElaborar, class
                   </td>
                 </tr>
                 <tr className="border-t border-border-subtle">
-                  <td className="px-3 py-2 text-foreground-muted">{costoElaborar ? 'Costo por kg (con el suero)' : 'Costo por kg'}</td>
+                  <td className="px-3 py-2 text-foreground-muted">Costo por kg</td>
                   <td className="px-3 py-2 text-right font-medium">{pesos(real.costoPorKg)}</td>
                   <td className="px-3 py-2 text-right text-foreground-muted">{pesos(estandar.costoPorKg)}</td>
                   <td className="px-3 py-2 text-right">
