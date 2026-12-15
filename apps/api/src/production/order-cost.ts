@@ -32,6 +32,9 @@ export interface OrderCostInput {
   version: OrderCostVersion;
   byproductActuals: Record<string, number | string>; // kg reales por nombre de subproducto (decimal)
   expectedYield: number | null; // kg/L esperado; null = sin estándar
+  // $/kg por nombre de subproducto que reemplaza al monto fijo de la receta (suero valuado
+  // como % de la leche: lo calcula suero-leche.ts con el costo de la leche de la orden).
+  recuperoOverride?: Record<string, string | null>;
 }
 
 export interface OrderCost {
@@ -43,7 +46,11 @@ export interface OrderCost {
 export function computeOrderCost(input: OrderCostInput): OrderCost {
   const { totalLiters, version } = input;
   const recupero = (bp: RecipeByproduct) =>
-    bp.referenceValuePerUnit != null ? String(bp.referenceValuePerUnit) : null;
+    input.recuperoOverride && Object.prototype.hasOwnProperty.call(input.recuperoOverride, bp.name)
+      ? input.recuperoOverride[bp.name]!
+      : bp.referenceValuePerUnit != null
+        ? String(bp.referenceValuePerUnit)
+        : null;
 
   const real = computeElaborationCost({
     mode: 'real',

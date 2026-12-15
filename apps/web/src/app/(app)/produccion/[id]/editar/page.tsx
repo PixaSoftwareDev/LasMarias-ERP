@@ -20,6 +20,7 @@ import { DobleCostoAviso, ReprocesoRows, SinCostoAviso, useStockSources, type In
 import { OutputFields } from '@/components/production/output-fields';
 import { FormatOutputs, type FormatRow } from '@/components/production/format-outputs';
 import { EnvasesUsados, envaseSinBultos, envasesCorregidos, useEnvasesReceta } from '@/components/production/envases-usados';
+import { useBorrarOrden } from '@/components/production/borrar-orden';
 import { RicotaDelSueroFila, SueroMasaSelect, mostrarAvisos, useRicotaDelSuero } from '@/components/production/suero-masa';
 
 interface MilkBatch {
@@ -245,6 +246,8 @@ export default function EditProductionPage() {
   // Con suero no hay lotes: la orden va vacía a propósito.
   const allInputs =
     source === 'suero' ? [] : [...inputs, ...(source === 'masa' ? reprocesos : [])].filter((i) => i.batchId && i.liters > 0);
+
+  const { canDelete, borrar, borrando } = useBorrarOrden(() => router.push('/produccion'));
 
   const save = useMutation({
     mutationFn: () =>
@@ -633,6 +636,17 @@ export default function EditProductionPage() {
             <TriangleAlert className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
             Cargá los bultos: {sinBultos} va uno por bulto.
           </p>
+        )}
+        {canDelete && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="text-danger hover:bg-red-50 hover:text-red-700 sm:mr-auto"
+            disabled={borrando || save.isPending}
+            onClick={() => void borrar(order)}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" /> Borrar orden
+          </Button>
         )}
         <Button variant="ghost" onClick={() => router.push('/produccion')}>Cancelar</Button>
         <Button

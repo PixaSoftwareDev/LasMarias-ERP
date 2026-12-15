@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
 import Big from 'big.js';
 import type {
@@ -9,6 +9,7 @@ import type {
   MilkReceptionLine,
   SaveMilkMonthPricesInput,
   SaveMilkMonthPricesResult,
+  SetTripPriceResult,
 } from '@lasmarias/shared-schemas';
 import { MilkReceptionEntity } from './milk-reception.entity';
 import { BatchEntity } from '../batches/batch.entity';
@@ -25,6 +26,8 @@ import { lockBatches, lockRow } from '../common/locks';
 //     tiene precio propio, el precio acordado del tambo.
 //   - Guardar el precio de un mes re-precia TODAS las recepciones de ese tambo en ese mes:
 //     la cuenta corriente queda real y el costo de la leche que todavía no se usó también.
+//   - El precio de UN viaje se puede escribir a mano desde la cuenta del tambo (pedido 10/12/2026):
+//     queda fijado (`priceManual`) y no lo pisa el precio del mes ni una edición de la recepción.
 //   - Lo ya elaborado NO se recalcula (las órdenes cerradas congelaron su costo, CLAUDE.md §5):
 //     se informa cuántos litros quedaron con el precio viejo y por cuánta plata.
 
@@ -88,6 +91,7 @@ export class MilkPricesService {
         producerId: r.producerId,
         producerName: r.producerName,
         liters: Number(r.liters),
+        ...(r.declaredLiters != null ? { declaredLiters: Number(r.declaredLiters) } : {}),
         pricePerLiter: batchUnitCost != null ? Number(batchUnitCost) : 0,
       } as MilkReceptionLine,
     ];
@@ -187,18 +191,24 @@ export class MilkPricesService {
       let difElab = new Big(0);
       const precioCache = new Map<string, number>(); // producerId|día → $/L
 
-      for (const r of await this.recepcionesDelMes(m, month)) {
-        const tiene = r.lines?.length ? r.lines.some((l) => cambiados.has(l.producerId)) : cambiados.has(r.producerId);
+      for (const leida of await this.recepcionesDelMes(m, month)) {
+        const tiene = leida.lines?.length
+          ? leida.lines.some((l) => cambiados.has(l.producerId))
+          : cambiados.has(leida.producerId);
         if (!tiene) continue;
+        // Se vuelve a leer YA con el candado: si justo se escribió a mano el precio de un viaje,
+        // hay que ver esa marca para no pisarla.
+        await lockRow(m, 'milk_receptions', leida.id);
+        const r = (await m.getRepository(MilkReceptionEntity).findOne({ where: { id: leida.id } })) ?? leida;
         const batchIds = r.batchIds?.length ? r.batchIds : r.batchId ? [r.batchId] : [];
-        await lockRow(m, 'milk_receptions', r.id);
         await lockBatches(m, batchIds);
         const batches = batchIds.length ? await m.getRepository(BatchEntity).find({ where: { id: In(batchIds) } }) : [];
         const lineas = MilkPricesService.lineas(r, batches[0]?.unitCost ?? null);
 
         const nuevas: MilkReceptionLine[] = [];
         for (const l of lineas) {
-          if (!cambiados.has(l.producerId)) {
+          // Un viaje con precio escrito a mano no lo pisa el precio del mes.
+          if (!cambiados.has(l.producerId) || l.priceManual) {
             nuevas.push(l);
             continue;
           }
@@ -216,26 +226,9 @@ export class MilkPricesService {
           nuevas.push({ ...l, pricePerLiter: precio });
         }
 
-        // Costo del lote = promedio ponderado de los tambos de la descarga (igual que al cargarla).
-        const totalL = nuevas.reduce((a, l) => a.plus(l.liters), new Big(0));
-        const totalC = nuevas.reduce((a, l) => a.plus(new Big(l.liters).times(l.pricePerLiter ?? 0)), new Big(0));
-        const unitCost = totalL.gt(0) ? totalC.div(totalL).toFixed(4) : null;
-
-        for (const b of batches) {
-          // Lo que ya se elaboró de este lote (órdenes CERRADAS) quedó con el costo viejo. La leche
-          // reservada en órdenes abiertas no cuenta: al cerrarlas toman el precio nuevo.
-          const usado = await this.litrosEnOrdenesCerradas(m, b.id);
-          if (usado.gt(0) && unitCost != null) {
-            litrosElab = litrosElab.plus(usado);
-            difElab = difElab.plus(usado.times(new Big(unitCost).minus(b.unitCost ?? 0)));
-          }
-          b.unitCost = unitCost;
-          await m.getRepository(BatchEntity).save(b);
-        }
-        if (r.lines && r.lines.length > 0) {
-          r.lines = nuevas;
-          await m.getRepository(MilkReceptionEntity).save(r);
-        }
+        const elab = await this.aplicarLineas(m, r, batches, nuevas);
+        litrosElab = litrosElab.plus(elab.litros);
+        difElab = difElab.plus(elab.diferencia);
         actualizadas += 1;
       }
 
@@ -246,6 +239,87 @@ export class MilkPricesService {
         importeDespues: despues.round(2).toFixed(2),
         litrosYaElaborados: litrosElab.toString(),
         diferenciaYaElaborada: difElab.round(2).toFixed(2),
+      };
+    });
+  }
+
+  // Guarda las líneas nuevas de una recepción y lleva su costo a los lotes de leche:
+  // costo del lote = promedio ponderado de los tambos de la descarga (igual que al cargarla).
+  // Devuelve lo que ya se elaboró de esos lotes (órdenes CERRADAS), que quedó con el costo viejo.
+  // La leche reservada en órdenes abiertas no cuenta: al cerrarlas toman el precio nuevo.
+  private async aplicarLineas(
+    m: EntityManager,
+    r: MilkReceptionEntity,
+    batches: BatchEntity[],
+    nuevas: MilkReceptionLine[],
+    guardarSiempre = false,
+  ): Promise<{ litros: Big; diferencia: Big }> {
+    const totalL = nuevas.reduce((a, l) => a.plus(l.liters), new Big(0));
+    const totalC = nuevas.reduce((a, l) => a.plus(new Big(l.liters).times(l.pricePerLiter ?? 0)), new Big(0));
+    const unitCost = totalL.gt(0) ? totalC.div(totalL).toFixed(4) : null;
+
+    let litros = new Big(0);
+    let diferencia = new Big(0);
+    for (const b of batches) {
+      const usado = await this.litrosEnOrdenesCerradas(m, b.id);
+      if (usado.gt(0) && unitCost != null) {
+        litros = litros.plus(usado);
+        diferencia = diferencia.plus(usado.times(new Big(unitCost).minus(b.unitCost ?? 0)));
+      }
+      b.unitCost = unitCost;
+      await m.getRepository(BatchEntity).save(b);
+    }
+    // Las recepciones viejas (sin `lines`) solo se materializan si hace falta guardar la marca.
+    if ((r.lines && r.lines.length > 0) || guardarSiempre) {
+      r.lines = nuevas;
+      await m.getRepository(MilkReceptionEntity).save(r);
+    }
+    return { litros, diferencia };
+  }
+
+  // Precio de UN viaje de un tambo, escrito a mano desde su cuenta. `null` = volver al precio
+  // del mes. Cambia lo que se le debe al tambo y el costo de la leche de ese viaje que todavía
+  // no se elaboró; las órdenes cerradas conservan su costo (se informa cuánto).
+  async setTripPrice(receptionId: string, producerId: string, pricePerLiter: number | null): Promise<SetTripPriceResult> {
+    return this.ds.transaction(async (m) => {
+      await lockRow(m, 'milk_receptions', receptionId);
+      const r = await m.getRepository(MilkReceptionEntity).findOne({ where: { id: receptionId } });
+      if (!r) throw new NotFoundException('Viaje no encontrado.');
+      if (r.status === 'anulada') throw new BadRequestException('Ese viaje está anulado.');
+
+      const batchIds = r.batchIds?.length ? r.batchIds : r.batchId ? [r.batchId] : [];
+      await lockBatches(m, batchIds);
+      const batches = batchIds.length ? await m.getRepository(BatchEntity).find({ where: { id: In(batchIds) } }) : [];
+      const lineas = MilkPricesService.lineas(r, batches[0]?.unitCost ?? null);
+      if (!lineas.some((l) => l.producerId === producerId)) {
+        throw new NotFoundException('Ese tambo no figura en este viaje.');
+      }
+
+      let precio = pricePerLiter;
+      if (precio == null) {
+        const producer = await m.getRepository(ProducerEntity).findOne({ where: { id: producerId } });
+        if (!producer) throw new NotFoundException('Tambo no encontrado.');
+        precio = await this.precioPesos(
+          producer,
+          await this.precioBase(producer, r.receivedAt, m),
+          r.receivedAt,
+          await this.settings.getIvaRate(),
+        );
+      }
+      const manual = pricePerLiter != null;
+      // Si el tambo figurara dos veces en la descarga, el precio vale para todas sus líneas.
+      const nuevas = lineas.map((l) => {
+        if (l.producerId !== producerId) return l;
+        const { priceManual: _antes, ...resto } = l;
+        return manual ? { ...resto, pricePerLiter: precio!, priceManual: true } : { ...resto, pricePerLiter: precio! };
+      });
+
+      const elab = await this.aplicarLineas(m, r, batches, nuevas, true);
+      return {
+        pricePerLiter: precio,
+        priceManual: manual,
+        litrosYaElaborados: elab.litros.toString(),
+        diferenciaYaElaborada: elab.diferencia.round(2).toFixed(2),
       };
     });
   }

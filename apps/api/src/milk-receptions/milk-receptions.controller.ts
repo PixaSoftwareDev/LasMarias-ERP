@@ -8,6 +8,8 @@ import {
   monthKeySchema,
   saveMilkMonthPricesInputSchema,
   type SaveMilkMonthPricesInput,
+  setTripPriceInputSchema,
+  type SetTripPriceInput,
 } from '@lasmarias/shared-schemas';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -78,6 +80,17 @@ export class MilkReceptionsController {
   @Roles('admin', 'gerente', 'operario')
   get(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.receptions.get(id);
+  }
+
+  // Precio de UN viaje de un tambo, escrito a mano desde su cuenta (null = precio del mes).
+  @Patch(':id/lines/:producerId/price')
+  @Roles('admin', 'gerente')
+  setTripPrice(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('producerId', new ParseUUIDPipe()) producerId: string,
+    @Body(new ZodValidationPipe(setTripPriceInputSchema)) body: SetTripPriceInput,
+  ) {
+    return this.milkPrices.setTripPrice(id, producerId, body.pricePerLiter);
   }
 
   // Editar una recepción cargada mal. Si la leche ya se usó en elaboración, los litros

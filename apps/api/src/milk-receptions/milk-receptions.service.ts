@@ -84,7 +84,13 @@ export class MilkReceptionsService {
   // congelamos su precio por litro EN PESOS (convertido + IVA si corresponde): es la
   // base del pago a ese productor. El lote de leche guarda el costo PROMEDIO PONDERADO.
   // Compartido entre CREAR y EDITAR una recepción.
-  private async buildLines(producersInput: CreateMilkReceptionInput['producers'], receivedAt: Date) {
+  // Al EDITAR se pasan las líneas previas: un tambo cuyo precio se escribió a mano
+  // (`priceManual`) conserva ese precio en vez de volver al del mes.
+  private async buildLines(
+    producersInput: CreateMilkReceptionInput['producers'],
+    receivedAt: Date,
+    prevLines: MilkReceptionLine[] = [],
+  ) {
     const ivaRate = await this.settings.getIvaRate();
     const lines: MilkReceptionLine[] = [];
     let totalLiters = new Big(0);
@@ -94,18 +100,22 @@ export class MilkReceptionsService {
     for (const pl of producersInput) {
       const producer = await this.producers.get(pl.producerId);
       // Precio del MES de la recepción (si se cargó), si no el acordado del tambo.
-      const pricePerLiter = await this.milkPrices.precioPesos(
-        producer,
-        await this.milkPrices.precioBase(producer, receivedAt),
-        receivedAt,
-        ivaRate,
-      );
+      const manual = prevLines.find((l) => l.producerId === producer.id && l.priceManual);
+      const pricePerLiter = manual
+        ? (manual.pricePerLiter ?? 0)
+        : await this.milkPrices.precioPesos(
+            producer,
+            await this.milkPrices.precioBase(producer, receivedAt),
+            receivedAt,
+            ivaRate,
+          );
       lines.push({
         producerId: producer.id,
         producerName: producer.name,
         liters: pl.liters,
         declaredLiters: pl.declaredLiters,
         pricePerLiter,
+        ...(manual ? { priceManual: true } : {}),
       });
       totalLiters = totalLiters.plus(pl.liters);
       if (pl.declaredLiters != null) {
@@ -359,7 +369,7 @@ export class MilkReceptionsService {
       const usada = await this.milkUsed(batches, movementRepo);
 
       const { lines, totalLiters, totalDeclared, hasDeclared, milkUnitCostArs, primary, producerName } =
-        await this.buildLines(input.producers, receivedAt);
+        await this.buildLines(input.producers, receivedAt, reception.lines ?? []);
 
       if (!usada) {
         // --- Edición total: afuera los lotes viejos (y sus ajustes), adentro los nuevos. ---

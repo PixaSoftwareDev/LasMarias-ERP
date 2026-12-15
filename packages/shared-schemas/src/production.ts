@@ -150,6 +150,11 @@ export const productionOrderSchema = z.object({
   totalCost: z.number().optional(),
   unitCost: z.number().optional(),
   costBreakdown: productionCostBreakdownSchema.optional(),
+  // Solo en una ricota cerrada a la que se le cargó el suero de una masa: lo que costó
+  // ELABORARLA (sin el suero), para mostrarlo aparte. No cambia totalCost ni unitCost.
+  costoElaborar: z
+    .object({ total: z.string(), porKg: z.string().nullable(), suero: z.string(), masaCode: z.string() })
+    .optional(),
   // Orden de masa de cuyo suero se hizo esta ricota (null = "suero sin masa": no descuenta).
   wheyFromOrderId: uuidSchema.optional(),
   wheyFromOrderCode: z.string().optional(),
@@ -165,6 +170,11 @@ export const productionOrderSchema = z.object({
         aplicado: z.boolean(),
       }),
     )
+    .optional(),
+  // Solo en el detalle de una orden cerrada hecha con masa: costos fijos que ya trae dentro
+  // del costo de la masa (para mostrarlos; no se vuelven a sumar). sinFijos = masas sin ellos.
+  costosFijosMasa: z
+    .object({ total: z.string(), porKg: z.string().nullable(), sinFijos: z.array(z.string()) })
     .optional(),
   // Avisos de la última operación (abrir/editar/cerrar/borrar). Solo en la respuesta.
   avisos: z.array(z.string()).optional(),

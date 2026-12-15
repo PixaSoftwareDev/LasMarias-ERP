@@ -3,8 +3,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { useQuery } from '@tanstack/react-query';
 import { Factory, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DataTable } from '@/components/ui/data-table';
@@ -14,9 +13,7 @@ import { TableSkeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge, type Status } from '@/components/ui/status-badge';
 import { productionApi } from '@/features/api';
-import { ApiError } from '@/lib/api-client';
-import { useAuth } from '@/hooks/use-auth';
-import { useConfirm } from '@/hooks/use-confirm';
+import { useBorrarOrden } from '@/components/production/borrar-orden';
 import { formatDateTime, formatMoney } from '@/lib/utils';
 import type { ProductionOrder } from '@lasmarias/shared-schemas';
 
@@ -31,39 +28,8 @@ function statusBadge(s: ProductionOrder['status']): { variant: Status; label: st
 
 export default function ProductionPage() {
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const confirm = useConfirm();
-  const { user } = useAuth();
-  // Borrar deshace stock: lo puede hacer quien opera la pantalla (mismo criterio que anular una venta).
-  const canDelete = user?.role === 'admin' || user?.role === 'gerente' || user?.role === 'operario';
+  const { canDelete, borrar, borrando } = useBorrarOrden();
   const { data = [], isLoading } = useQuery({ queryKey: ['production-orders'], queryFn: () => productionApi.list() });
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => productionApi.remove(id),
-    onSuccess: (r) => {
-      // La reversa toca silos, stock e insumos: invalidamos todo para no dejar datos viejos.
-      queryClient.invalidateQueries();
-      toast.success(`Orden ${r.code} borrada. El stock volvió a como estaba.`);
-    },
-    onError: (err) => {
-      if (err instanceof ApiError) toast.error(err.message);
-      else toast.error('No se pudo borrar la orden. Probá de nuevo.');
-    },
-  });
-
-  const handleDelete = async (o: ProductionOrder) => {
-    const ok = await confirm({
-      title: `Borrar la orden ${o.code}`,
-      message:
-        o.status === 'closed'
-          ? 'Se elimina lo producido y la leche y los insumos vuelven al stock, como si la orden nunca hubiera existido. Solo se puede si lo producido no se vendió ni se usó todavía.'
-          : 'Se libera la leche que estaba reservada para esta orden.',
-      confirmLabel: 'Borrar orden',
-      cancelLabel: 'Cancelar',
-      destructive: true,
-    });
-    if (ok) deleteMutation.mutate(o.id);
-  };
 
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -116,7 +82,7 @@ export default function ProductionPage() {
               header: '',
               align: 'right',
               render: (o) => (
-                <div className="flex items-center justify-end gap-1">
+                <div className="flex flex-wrap items-center justify-end gap-1">
                   {o.status === 'open' || o.status === 'in_progress' ? (
                     <>
                       {canDelete && (
@@ -145,18 +111,20 @@ export default function ProductionPage() {
                     </>
                   ) : null}
                   {canDelete && (
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-danger hover:bg-red-50 hover:text-red-700"
                       aria-label={`Borrar orden ${o.code}`}
-                      disabled={deleteMutation.isPending}
+                      disabled={borrando}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void handleDelete(o);
+                        void borrar(o);
                       }}
-                      className="flex min-h-touch min-w-touch items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                     >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                      <Trash2 className="h-4 w-4" aria-hidden="true" /> Borrar
+                    </Button>
                   )}
                 </div>
               ),

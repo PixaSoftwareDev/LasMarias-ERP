@@ -81,6 +81,8 @@ interface ByproductRow {
   // hace que al cerrar la orden genere su propio lote de stock (ej. crema cruda → CLNP).
   destinationProductId: string;
   referenceValuePerUnit: string;
+  // Solo "se elabora en otra orden" (ricota del suero): % del costo de la leche. Manda sobre el valor fijo.
+  referencePctOfMilk: string;
 }
 
 const emptyIngredient: IngredientRow = { productId: '', quantity: '', unit: 'kg', basis: 'per_liter_milk', unitCost: '', currency: 'ARS' };
@@ -92,6 +94,7 @@ const emptyByproduct: ByproductRow = {
   destination: 'sale',
   destinationProductId: '',
   referenceValuePerUnit: '',
+  referencePctOfMilk: '',
 };
 
 // Mismo lenguaje visual que <Input>: altura táctil, fondo elevado y foco con ring primario.
@@ -163,6 +166,7 @@ export default function NewRecipeVersionPage() {
         destination: b.destination,
         destinationProductId: b.destinationProductId ?? '',
         referenceValuePerUnit: b.referenceValuePerUnit == null ? '' : String(b.referenceValuePerUnit),
+        referencePctOfMilk: b.referencePctOfMilk == null ? '' : String(b.referencePctOfMilk),
       })),
     );
     setPrefilled(true);
@@ -211,6 +215,8 @@ export default function NewRecipeVersionPage() {
           destination: r.destination,
           destinationProductId: conProducto(r.destination) && r.destinationProductId ? r.destinationProductId : undefined,
           referenceValuePerUnit: r.referenceValuePerUnit === '' ? undefined : Number(r.referenceValuePerUnit),
+          referencePctOfMilk:
+            r.destination === 'elaboracion' && r.referencePctOfMilk !== '' ? Number(r.referencePctOfMilk) : undefined,
         })),
       });
     },
@@ -237,6 +243,11 @@ export default function NewRecipeVersionPage() {
       if (r.referenceValuePerUnit !== '' && !(Number(r.referenceValuePerUnit) >= 0)) {
         toast.error(`Subproducto ${idx + 1}: el valor de recupero no es válido`);
         return;
+      }
+      if (r.destination === 'elaboracion' && r.referencePctOfMilk !== '') {
+        const pct = Number(r.referencePctOfMilk);
+        if (!(pct > 0 && pct <= 100)) { toast.error(`Subproducto ${idx + 1}: el % de la leche tiene que estar entre 0 y 100`); return; }
+        if (r.basis !== 'per_liter_milk') { toast.error(`Subproducto ${idx + 1}: para usar el % de la leche, el rendimiento tiene que ser por litro de leche`); return; }
       }
     }
     save.mutateAsync(v);
@@ -619,6 +630,19 @@ export default function NewRecipeVersionPage() {
                       onChange={(e) => updateByproduct(idx, { referenceValuePerUnit: e.target.value })}
                     />
                   </Field>
+                  {row.destination === 'elaboracion' && (
+                    <Field label="% del costo de la leche" htmlFor={`bp-pct-${idx}`} hint="Opcional. Si lo cargás, reemplaza al valor fijo.">
+                      <Input
+                        id={`bp-pct-${idx}`}
+                        type="number"
+                        inputMode="decimal"
+                        step="0.1"
+                        placeholder="0"
+                        value={row.referencePctOfMilk}
+                        onChange={(e) => updateByproduct(idx, { referencePctOfMilk: e.target.value })}
+                      />
+                    </Field>
+                  )}
                 </div>
               </div>
             ))}

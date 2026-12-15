@@ -216,7 +216,12 @@ function CostPerKgTable({ from, to }: { from: string; to: string }) {
           { key: 'product', header: 'Producto', primary: true, render: (r: CostPerKgRow) => r.productName, sortValue: (r: CostPerKgRow) => r.productName },
           { key: 'lots', header: 'Lotes', align: 'right', render: (r: CostPerKgRow) => num(r.lots), sortValue: (r: CostPerKgRow) => r.lots },
           { key: 'kg', header: 'Kg', align: 'right', render: (r: CostPerKgRow) => num(r.kg, 1), sortValue: (r: CostPerKgRow) => r.kg },
-          { key: 'costPerKg', header: 'Costo por kg', align: 'right', render: (r: CostPerKgRow) => <strong>{money(r.costPerKg)}</strong>, sortValue: (r: CostPerKgRow) => r.costPerKg },
+          { key: 'costPerKg', header: 'Costo por kg', align: 'right', render: (r: CostPerKgRow) => (
+            <span>
+              <strong>{money(r.costPerKg)}</strong>
+              {r.wheyPerKg > 0 && <span className="block text-xs text-foreground-muted">Sin el suero: {money(r.costPerKgWithoutWhey)}</span>}
+            </span>
+          ), sortValue: (r: CostPerKgRow) => r.costPerKg },
         ]}
       />
     </div>

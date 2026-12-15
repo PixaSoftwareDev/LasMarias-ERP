@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type {
@@ -7,12 +7,16 @@ import type {
   ProducerPayment,
   ProducerReceptionLine,
   RegisterProducerPaymentInput,
+  UpdateProducerPaymentInput,
 } from '@lasmarias/shared-schemas';
 import { ProducerEntity } from './producer.entity';
 import { ProducerPaymentEntity } from './producer-payment.entity';
 import { MilkReceptionEntity } from '../milk-receptions/milk-reception.entity';
 import { CashMovementEntity } from '../finance/cash-movement.entity';
 import { receptionCharges } from './producer-accounts.helpers';
+import { mesDe } from '../milk-receptions/milk-prices.service';
+import { lockRow } from '../common/locks';
+import type { EntityManager } from 'typeorm';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -85,8 +89,10 @@ export class ProducerAccountsService {
     });
     const allPayments = await this.payments.find({ where: { producerId }, order: { occurredAt: 'DESC' } });
 
-    const inMonth = (d: Date) =>
-      !month || `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === month;
+    // La leche se corta por mes en hora argentina (igual que el precio por mes). Los pagos
+    // guardan el día elegido como medianoche UTC: su mes es el de ese día, sin correr la hora.
+    const recepcionEnMes = (d: Date) => !month || mesDe(d) === month;
+    const pagoEnMes = (d: Date) => !month || d.toISOString().slice(0, 7) === month;
 
     // Cargos de ESTE productor a lo largo de todas las descargas (una fila por línea suya).
     let totalCharge = 0;
@@ -95,7 +101,7 @@ export class ProducerAccountsService {
       for (const c of this.receptionCharges(r)) {
         if (c.producerId !== producerId) continue;
         totalCharge += c.amount;
-        if (inMonth(r.receivedAt)) {
+        if (recepcionEnMes(r.receivedAt)) {
           receptions.push({
             receptionId: r.id,
             code: r.code,
@@ -103,6 +109,7 @@ export class ProducerAccountsService {
             liters: c.liters,
             pricePerLiter: c.price,
             amount: round2(c.amount),
+            ...(c.priceManual ? { priceManual: true } : {}),
           });
         }
       }
@@ -110,7 +117,7 @@ export class ProducerAccountsService {
     const totalPaid = allPayments.reduce((a, p) => a + Number(p.amount), 0);
     const balance = round2(totalCharge - totalPaid);
 
-    const payments = allPayments.filter((p) => inMonth(p.occurredAt)).map((p) => this.toPaymentDto(p));
+    const payments = allPayments.filter((p) => pagoEnMes(p.occurredAt)).map((p) => this.toPaymentDto(p));
 
     return { producerId, producerName: producer.name, balance, receptions, payments };
   }
@@ -139,11 +146,90 @@ export class ProducerAccountsService {
           occurredAt,
           referenceType: 'producer_payment',
           referenceId: payment.id,
-          notes: `Pago a ${producer.name}${input.method ? ` (${input.method})` : ''}`,
+          notes: ProducerAccountsService.notaDeCaja(producer.name, input.method ?? null),
           createdById: userId,
         }),
       );
       return this.toPaymentDto(payment);
+    });
+  }
+
+  // El egreso de caja que se creó junto con el pago (su espejo).
+  // Se bloquea: una conciliación simultánea espera, y acá se ve su resultado real.
+  private async espejoDeCaja(manager: EntityManager, paymentId: string): Promise<CashMovementEntity | null> {
+    await manager.query(
+      `SELECT id FROM cash_movements WHERE reference_type = 'producer_payment' AND reference_id = $1 FOR UPDATE`,
+      [paymentId],
+    );
+    return manager
+      .getRepository(CashMovementEntity)
+      .findOne({ where: { referenceType: 'producer_payment', referenceId: paymentId } });
+  }
+
+  private static notaDeCaja(producerName: string, method: string | null): string {
+    return `Pago a ${producerName}${method ? ` (${method})` : ''}`;
+  }
+
+  private static assertSinConciliar(espejo: CashMovementEntity | null) {
+    if (espejo?.reconciled) {
+      throw new BadRequestException(
+        'Este pago ya está conciliado con el banco. Quitá la conciliación antes de cambiarlo.',
+      );
+    }
+  }
+
+  // Corrige un pago mal cargado (otro tambo, importe, fecha o método). El egreso de caja
+  // espejo queda siempre igual al pago; su cuenta y su conciliación no se tocan.
+  async updatePayment(id: string, input: UpdateProducerPaymentInput): Promise<ProducerPayment> {
+    return this.dataSource.transaction(async (manager) => {
+      await lockRow(manager, 'producer_payments', id);
+      const repo = manager.getRepository(ProducerPaymentEntity);
+      const payment = await repo.findOne({ where: { id } });
+      if (!payment) throw new NotFoundException('Pago no encontrado');
+      const espejo = await this.espejoDeCaja(manager, id);
+      ProducerAccountsService.assertSinConciliar(espejo);
+
+      const producerId = input.producerId ?? payment.producerId;
+      const producer = await manager.getRepository(ProducerEntity).findOne({ where: { id: producerId } });
+      if (!producer) throw new NotFoundException('Tambo no encontrado');
+
+      payment.producerId = producerId;
+      if (input.amount !== undefined) payment.amount = String(input.amount);
+      if (input.occurredAt !== undefined) payment.occurredAt = new Date(input.occurredAt);
+      if (input.method !== undefined) payment.method = input.method || null;
+      if (input.notes !== undefined) payment.notes = input.notes || null;
+      const saved = await repo.save(payment);
+
+      const cashRepo = manager.getRepository(CashMovementEntity);
+      const caja =
+        espejo ??
+        cashRepo.create({
+          kind: 'expense',
+          category: 'pago_tambo',
+          referenceType: 'producer_payment',
+          referenceId: saved.id,
+          createdById: saved.createdById,
+        });
+      caja.amount = saved.amount;
+      caja.occurredAt = saved.occurredAt;
+      caja.notes = ProducerAccountsService.notaDeCaja(producer.name, saved.method);
+      await cashRepo.save(caja);
+      return this.toPaymentDto(saved);
+    });
+  }
+
+  // Borra un pago mal cargado, como si nunca se hubiera registrado: se va también su egreso de caja.
+  async deletePayment(id: string): Promise<{ deleted: true }> {
+    return this.dataSource.transaction(async (manager) => {
+      await lockRow(manager, 'producer_payments', id);
+      const repo = manager.getRepository(ProducerPaymentEntity);
+      const payment = await repo.findOne({ where: { id } });
+      if (!payment) throw new NotFoundException('Pago no encontrado');
+      const espejo = await this.espejoDeCaja(manager, id);
+      ProducerAccountsService.assertSinConciliar(espejo);
+      if (espejo) await manager.getRepository(CashMovementEntity).remove(espejo);
+      await repo.remove(payment);
+      return { deleted: true };
     });
   }
 

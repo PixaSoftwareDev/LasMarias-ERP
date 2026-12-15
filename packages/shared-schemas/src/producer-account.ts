@@ -22,6 +22,8 @@ export const producerReceptionLineSchema = z.object({
   liters: z.number(),
   pricePerLiter: z.number(),
   amount: z.number(),
+  // true = el precio de este viaje se escribió a mano (no lo pisa el precio del mes).
+  priceManual: z.boolean().optional(),
 });
 export type ProducerReceptionLine = z.infer<typeof producerReceptionLineSchema>;
 
@@ -53,3 +55,14 @@ export const registerProducerPaymentInputSchema = z.object({
   notes: z.string().max(1000).optional(),
 });
 export type RegisterProducerPaymentInput = z.infer<typeof registerProducerPaymentInputSchema>;
+
+// Corregir un pago mal cargado (otro tambo, importe, fecha o método). Todo opcional:
+// se cambia solo lo que viene.
+export const updateProducerPaymentInputSchema = z.object({
+  producerId: uuidSchema.optional(),
+  amount: z.number().positive('El pago tiene que ser mayor a 0').optional(),
+  occurredAt: isoDateTimeSchema.optional(),
+  method: z.string().max(40).nullable().optional(),
+  notes: z.string().max(1000).nullable().optional(),
+});
+export type UpdateProducerPaymentInput = z.infer<typeof updateProducerPaymentInputSchema>;

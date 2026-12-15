@@ -63,12 +63,19 @@ function varianceTone(value: string | null | undefined): 'good' | 'bad' | 'neutr
 
 interface Props {
   breakdown: ProductionCostBreakdown;
+  // Costos fijos que ya vienen dentro del costo de la masa (mozzarella, cheddar…).
+  fijosMasa?: { total: string; porKg: string | null; sinFijos: string[] };
+  // Ricota del suero de una masa: lo que costó ELABORARLA, aparte del suero (que es lo que
+  // se le descontó a la masa). Es el número que se destaca; el costo del lote no cambia.
+  costoElaborar?: { total: string; porKg: string | null; suero: string; masaCode: string };
   className?: string;
 }
 
-export function ProductionCostPanel({ breakdown, className }: Props) {
+export function ProductionCostPanel({ breakdown, fijosMasa, costoElaborar, className }: Props) {
   const { real, estandar, variance } = breakdown;
-  const hasWarnings = real.warnings.length > 0;
+  // En la ricota del suero no hay litros: ese aviso no dice nada nuevo, el suero ya está a la vista.
+  const warnings = costoElaborar ? real.warnings.filter((w) => w !== 'LITROS_CERO') : real.warnings;
+  const hasWarnings = warnings.length > 0;
   // Línea de costos fijos de planta (si la orden la tiene): se muestra aparte del resto de insumos.
   const fijo = real.detalleInsumos?.find((l) => l.name === COSTO_FIJO_NOMBRE);
   const costPerKgMissing = real.costoPorKg === null || real.costoPorKg === '';
@@ -90,7 +97,7 @@ export function ProductionCostPanel({ breakdown, className }: Props) {
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
             <ul className="space-y-0.5">
-              {real.warnings.map((w) => (
+              {warnings.map((w) => (
                 <li key={w}>{warningLabel(w)}</li>
               ))}
             </ul>
@@ -99,11 +106,16 @@ export function ProductionCostPanel({ breakdown, className }: Props) {
 
         {/* Costo por kg destacado — el número que más importa. */}
         <div className="rounded-lg border border-border-subtle bg-surface-subtle/40 p-5 text-center">
-          <p className="text-sm font-medium text-foreground-muted">Costo por kg</p>
+          <p className="text-sm font-medium text-foreground-muted">
+            Costo por kg
+          </p>
           {costPerKgMissing ? (
             <p className="mt-1 text-2xl font-semibold text-foreground-muted">Sin datos</p>
           ) : (
             <p className="mt-1 font-display text-4xl font-bold text-foreground">{pesos(real.costoPorKg)}</p>
+          )}
+          {costoElaborar && costoElaborar.porKg !== null && (
+            <p className="mt-1 text-sm text-foreground-muted">Sin el suero: {pesos(costoElaborar.porKg)} por kg</p>
           )}
           {real.rendimiento && (
             <p className="mt-1 text-sm text-foreground-muted">
@@ -115,9 +127,25 @@ export function ProductionCostPanel({ breakdown, className }: Props) {
         {/* Desglose del costo real. */}
         <dl className="grid grid-cols-1 gap-y-2 text-sm sm:grid-cols-2 sm:gap-x-8">
           <div className="flex items-center justify-between border-b border-border-subtle py-1.5">
-            <dt className="text-foreground-muted">Costo de leche / masa</dt>
+            <dt className="text-foreground-muted">
+              {costoElaborar ? `Suero descontado a la masa ${costoElaborar.masaCode}` : 'Costo de leche / masa'}
+            </dt>
             <dd className="font-medium">{pesos(real.costoInputs)}</dd>
           </div>
+          {fijosMasa && Number(fijosMasa.total) > 0 && (
+            <div className="flex items-center justify-between border-b border-border-subtle py-1.5 pl-4 text-sm">
+              <dt className="text-foreground-muted">
+                incluye costos fijos de la masa{fijosMasa.porKg ? ` (${pesos(fijosMasa.porKg)} por kg)` : ''}
+              </dt>
+              <dd>{pesos(fijosMasa.total)}</dd>
+            </div>
+          )}
+          {fijosMasa && fijosMasa.sinFijos.length > 0 && (
+            <p className="flex items-start gap-2 py-1.5 text-sm text-amber-800 sm:col-span-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+              <span>Masa sin costos fijos: {fijosMasa.sinFijos.join(', ')}</span>
+            </p>
+          )}
           <div className="flex items-center justify-between border-b border-border-subtle py-1.5">
             <dt className="text-foreground-muted">Costo de insumos</dt>
             <dd className="font-medium">{pesos(real.costoInsumos)}</dd>
@@ -140,6 +168,12 @@ export function ProductionCostPanel({ breakdown, className }: Props) {
             <dt className="text-base font-semibold text-foreground">Costo neto del lote</dt>
             <dd className="text-base font-bold text-foreground">{pesos(real.costoNeto)}</dd>
           </div>
+          {costoElaborar && (
+            <div className="flex items-center justify-between border-t border-border-subtle py-1.5 sm:col-span-2">
+              <dt className="text-foreground-muted">Costo de elaborar (sin el suero)</dt>
+              <dd className="font-medium">{pesos(costoElaborar.total)}</dd>
+            </div>
+          )}
         </dl>
 
         {/* Detalle línea por línea (cantidad × precio = subtotal), verificable a mano.

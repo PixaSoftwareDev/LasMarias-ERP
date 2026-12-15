@@ -39,10 +39,13 @@ export function SueroMasaSelect({
     enabled: !!fecha,
   });
   const opciones = masas.data ?? [];
-  const soloUna = opciones.length === 1 ? opciones[0]!.id : null;
+  // Se propone la masa del MISMO día de la ricota (el suero es de esa masa). Si ese día no hay
+  // masa y solo hay una del día anterior, esa. Con varias del mismo día no se adivina.
+  const delDia = opciones.filter((m) => diaArgentina(m.startedAt) === fecha);
+  const propuesta = delDia.length === 1 ? delDia[0]!.id : delDia.length === 0 && opciones.length === 1 ? opciones[0]!.id : null;
   useEffect(() => {
-    if (auto && soloUna && value === '') onChange(soloUna);
-  }, [auto, soloUna, value, onChange]);
+    if (auto && propuesta && value === '') onChange(propuesta);
+  }, [auto, propuesta, value, onChange]);
 
   // Al editar, la masa elegida puede ser de otro día: se muestra igual.
   const fuera = value && !opciones.some((m) => m.id === value);
@@ -61,6 +64,11 @@ export function SueroMasaSelect({
       </select>
     </Field>
   );
+}
+
+// Fecha (AAAA-MM-DD) en hora argentina, para comparar con la fecha de la ricota.
+function diaArgentina(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
 }
 
 // Subproductos de una versión de receta que se elaboran en otra orden (la ricota del suero).
@@ -105,7 +113,15 @@ export function SueroDescuentoPrevio({ order, kg }: { order: ProductionOrder; kg
   const bps = useRicotaDelSuero(masa.data?.recipeId, masa.data?.recipeVersionId);
   if (!order.wheyFromOrderId || !masa.data) return null;
   const principal = order.expectedOutputs.find((o) => o.isPrincipal);
-  const recupero = bps.find((b) => b.destinationProductId === principal?.productId)?.referenceValuePerUnit ?? 0;
+  const bp = bps.find((b) => b.destinationProductId === principal?.productId);
+  // Receta que valúa el suero como % de la leche: el importe sale del costo de la leche de esa masa.
+  if (bp?.referencePctOfMilk != null)
+    return (
+      <Aviso tono="info">
+        Se descuenta el {bp.referencePctOfMilk}% del costo de la leche a la masa {masa.data.code}
+      </Aviso>
+    );
+  const recupero = bp?.referenceValuePerUnit ?? 0;
   if (!(recupero > 0))
     return (
       <Aviso tono="warning">

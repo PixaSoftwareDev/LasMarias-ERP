@@ -73,6 +73,13 @@ export class ProductionOrderEntity extends BaseEntity {
 
   // Ricota hecha con el suero de esta orden de masa (opción "Suero de la masa"). Sin FK a
   // propósito: el borrado de la masa se frena en el servicio con un mensaje claro.
+  // Solo en una MASA cuya receta valúa el suero como % de la leche: el costo de la leche por
+  // litro con que se calculó ese valor. Se fija la primera vez que hace falta (al cerrar la
+  // primera ricota de su suero, o al cerrar la masa) para que la ricota y la masa usen el
+  // MISMO número aunque cierren en momentos distintos.
+  @Column({ type: 'numeric', precision: 14, scale: 4, name: 'whey_milk_cost_per_liter', nullable: true })
+  wheyMilkCostPerLiter!: string | null;
+
   @Column({ type: 'uuid', name: 'whey_from_order_id', nullable: true })
   wheyFromOrderId!: string | null;
 

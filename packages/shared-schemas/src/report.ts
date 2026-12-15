@@ -63,8 +63,13 @@ export const costPerKgRowSchema = z.object({
   productName: z.string(),
   lots: z.number(), // elaboraciones cerradas en el período
   kg: z.number(),
-  totalCost: z.number(),
+  totalCost: z.number(), // Σ costo neto de los lotes (con el suero, si es ricota)
+  // Costo completo por kg (con el suero, si es ricota).
   costPerKg: z.number(),
+  // Lo mismo sin el suero que la ricota recibió de la masa (= costPerKg si no recibe suero).
+  costPerKgWithoutWhey: z.number(),
+  // $ de suero por kg, promedio del período (0 si el producto no recibe suero).
+  wheyPerKg: z.number(),
 });
 export type CostPerKgRow = z.infer<typeof costPerKgRowSchema>;
 
